@@ -1,0 +1,422 @@
+<roblox version="4"><Item class="Script" referent="RBXOrbitLab"><Properties><string name="Name">OrbitLab</string><ProtectedString name="Source">-- Install the complete model in ServerScriptService, in an isolated Studio test copy.
+local Run=game:GetService("RunService")
+if not Run:IsStudio() or not Run:IsServer() then return end
+local Players=game:GetService("Players")
+local Storage=game:GetService("ReplicatedStorage")
+local Physics=game:GetService("PhysicsService")
+if Storage:FindFirstChild("OrbitStudio2") then return end
+local event=Instance.new("RemoteEvent")
+event.Name="OrbitStudio2"
+event.Parent=Storage
+local group="OrbitStudioGhost"
+if not Physics:IsCollisionGroupRegistered(group) then Physics:RegisterCollisionGroup(group) end
+for _,g in ipairs(Physics:GetRegisteredCollisionGroups()) do
+    Physics:CollisionGroupSetCollidable(group,g.name,false)
+end
+local states={}
+local V,CF=Vector3.new,CFrame.new
+local function model(p)
+    local ch=p and p.Character
+    local h=ch and ch:FindFirstChildOfClass("Humanoid")
+    local r=ch and ch:FindFirstChild("HumanoidRootPart")
+    if h and r and h.Health&gt;0 then return ch,h,r end
+end
+local function remove(s,k)
+    if s[k] then s[k]:Destroy() s[k]=nil end
+end
+local function restore(s,key)
+    for obj,v in pairs(s[key]) do
+        if obj.Parent then obj[key]=v end
+    end
+    s[key]={}
+end
+local function save(s,o,key,value)
+    if s[key][o]==nil then s[key][o]=o[key] end
+    o[key]=value
+end
+local function dress(s,o)
+    if o:IsA("BasePart") and s.ghost then save(s,o,"CollisionGroup",group) end
+    if s.hide and (o:IsA("BasePart") or o:IsA("Decal")) then save(s,o,"Transparency",1) end
+end
+local function outfit(s)
+    remove(s,"props")
+    local ch=s.ch
+    local hand=ch:FindFirstChild("RightHand") or ch:FindFirstChild("Right Arm")
+    local head=ch:FindFirstChild("Head")
+    local folder=Instance.new("Folder")
+    folder.Name="OrbitCostume"
+    folder.Parent=ch
+    s.props=folder
+    local function add(base,size,offset,color)
+        if not base then return end
+        local p=Instance.new("Part")
+        p.Size=size
+        p.Color=Color3.fromRGB(unpack(color))
+        p.CanCollide=false p.CanTouch=false p.CanQuery=false p.Massless=true
+        p.CFrame=base.CFrame*offset
+        local w=Instance.new("WeldConstraint")
+        w.Part0=base w.Part1=p w.Parent=p
+        p.Parent=folder
+    end
+    if s.gun then
+        add(hand,V(.48,.52,2),CF(0,-.12,-.8),{255,185,65})
+        add(hand,V(.4,.96,.46),CF(0,-.5,-.1),{47,54,87})
+    elseif s.knife then
+        add(hand,V(.18,1.9,.45),CF(0,.82,-.42),{105,232,255})
+        add(hand,V(.75,.2,.7),CF(0,-.05,-.42),{255,185,65})
+    end
+    if s.hat then
+        add(head,V(4,.25,4),CF(0,.77,0),{246,92,155})
+        add(head,V(2,1.3,2),CF(0,1.46,0),{156,94,255})
+    end
+    if s.spark and head then
+        local fx=Instance.new("Sparkles")
+        fx.SparkleColor=Color3.fromRGB(89,255,200)
+        fx.Parent=head s.fx=fx
+    end
+end
+local function clear(p)
+    local s=states[p]
+    if not s then return end
+    if s.watch then s.watch:Disconnect() end
+    for _,k in ipairs({"motor","mount","props","fx"}) do remove(s,k) end
+    for _,k in ipairs({"CollisionGroup","Transparency","WalkSpeed","JumpPower","JumpHeight"}) do restore(s,k) end
+    states[p]=nil
+end
+local function fresh(p,ch)
+    clear(p)
+    local s={ch=ch,CollisionGroup={},Transparency={},WalkSpeed={},JumpPower={},JumpHeight={},last=0,stamp=0}
+    states[p]=s
+    if ch then s.watch=ch.DescendantAdded:Connect(function(o) dress(s,o) end) end
+    event:FireClient(p,{})
+    return s
+end
+local options={"speed","high","double","fly","ghost","hide","gun","knife","hat","spark"}
+local function sync(p,s)
+    local data={}
+    for _,k in ipairs(options) do data[k]=s[k] or false end
+    event:FireClient(p,data)
+end
+local function motion(s,r)
+    if s.fly or s.ghost then
+        if s.motor then return end
+        local a=Instance.new("Attachment") a.Parent=r s.mount=a
+        local m=Instance.new("LinearVelocity")
+        m.Attachment0=a m.RelativeTo=Enum.ActuatorRelativeTo.World
+        m.VectorVelocity=V(0,0,0) m.ForceLimitsEnabled=false m.Parent=r s.motor=m
+    else remove(s,"motor") remove(s,"mount") end
+end
+event.OnServerEvent:Connect(function(p,k,arg)
+    local ch,h,r=model(p)
+    if not ch or type(k)~="string" then return end
+    local s=states[p]
+    if not s or s.ch~=ch then s=fresh(p,ch) end
+    local now=os.clock()
+    if k=="move" then
+        if s.motor and typeof(arg)=="Vector3" and arg.Magnitude&lt;=1.01 and now-s.stamp&gt;.025 then
+            s.stamp=now s.motor.VectorVelocity=arg*(s.speed and 48 or 24)
+        end
+        return
+    end
+    if k=="leap" then
+        if s.double and not s.used and not s.motor and h:GetState()==Enum.HumanoidStateType.Freefall then
+            s.used=true
+            local v=r.AssemblyLinearVelocity
+            r.AssemblyLinearVelocity=V(v.X,s.high and 78 or 52,v.Z)
+        end
+        return
+    end
+    if now-s.last&lt;.065 then return end
+    s.last=now
+    if k=="reset" then fresh(p,ch) return end
+    if k=="visit" then
+        if typeof(arg)~="Instance" or arg.Parent~=Players or not arg:IsA("Player") or arg==p then return end
+        local other,_,dest=model(arg)
+        if not dest then event:FireClient(p,"Игрок ещё не появился") return end
+        local params=RaycastParams.new()
+        params.FilterType=Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances={ch,other}
+        params.RespectCanCollide=true
+        for _,offset in ipairs({V(4,0,0),V(-4,0,0),V(0,0,4),V(0,0,-4)}) do
+            local pt=dest.Position+offset
+            local floor=workspace:Raycast(pt+V(0,2,0),V(0,-12,0),params)
+            if floor and not workspace:Raycast(dest.Position,offset,params) then
+                local goal=floor.Position+V(0,h.HipHeight+r.Size.Y/2+(h.RigType==Enum.HumanoidRigType.R6 and 2 or 0)+.3,0)
+                ch:PivotTo(CFrame.lookAt(goal,V(dest.Position.X,goal.Y,dest.Position.Z)))
+                r.AssemblyLinearVelocity=V(0,0,0)
+                event:FireClient(p,"Переход к @"..arg.Name) return
+            end
+        end
+        event:FireClient(p,"Нет свободной точки рядом") return
+    end
+    if not table.find(options,k) then return end
+    s[k]=not s[k]
+    if k=="speed" then
+        if s.speed then save(s,h,"WalkSpeed",32) else restore(s,"WalkSpeed") end
+    elseif k=="high" then
+        if s.high then save(s,h,"JumpPower",78) save(s,h,"JumpHeight",16)
+        else restore(s,"JumpPower") restore(s,"JumpHeight") end
+    elseif k=="ghost" or k=="hide" then
+        if s[k] then for _,o in ipairs(ch:GetDescendants()) do dress(s,o) end
+        else restore(s,k=="ghost" and "CollisionGroup" or "Transparency") end
+        motion(s,r)
+    elseif k=="fly" then motion(s,r)
+    elseif k~="double" then
+        if k=="gun" then s.knife=false elseif k=="knife" then s.gun=false end
+        remove(s,"fx") outfit(s)
+    end
+    sync(p,s)
+end)
+Run.Heartbeat:Connect(function()
+    for p,s in pairs(states) do
+        if s.motor and os.clock()-s.stamp&gt;.35 then s.motor.VectorVelocity=V(0,0,0) end
+        if s.used then
+            local _,h=model(p)
+            if h and h.FloorMaterial~=Enum.Material.Air then s.used=false end
+        end
+    end
+end)
+local function join(p)
+    p.CharacterRemoving:Connect(function() clear(p) end)
+    p.CharacterAdded:Connect(function(ch) fresh(p,ch) end)
+    local pg=p:WaitForChild("PlayerGui",20)
+    if pg and not pg:FindFirstChild("OrbitRuntime") then
+        local runtime=Instance.new("ScreenGui")
+        runtime.Name="OrbitRuntime" runtime.ResetOnSpawn=false
+        local client=script:WaitForChild("OrbitClient"):Clone()
+        client.Parent=runtime runtime.Parent=pg
+    end
+end
+Players.PlayerRemoving:Connect(clear)
+Players.PlayerAdded:Connect(join)
+for _,p in ipairs(Players:GetPlayers()) do task.spawn(join,p) end
+</ProtectedString></Properties><Item class="LocalScript" referent="RBXOrbitClient"><Properties><string name="Name">OrbitClient</string><ProtectedString name="Source">-- OrbitClient, child of the server script in OrbitLab.rbxmx.
+local Run = game:GetService("RunService")
+if not Run:IsStudio() or not Run:IsClient() then return end
+local User = game:GetService("UserInputService")
+local parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+local old = parent:FindFirstChild("OrbitLab")
+if old then old:Destroy() end
+local V, CF, C = Vector3.new, CFrame.new, Color3.fromRGB
+local mint, ice, gold, pink = C(92,246,199), C(130,206,255), C(255,199,83), C(255,112,151)
+local dark, card, white, gray = C(14,18,31), C(34,42,63), C(239,244,255), C(162,176,207)
+local function new(kind, p, props)
+    local o = Instance.new(kind)
+    for k,v in pairs(props) do o[k]=v end
+    o.Parent=p
+    return o
+end
+local gui=new("ScreenGui",parent,{Name="OrbitLab",ResetOnSpawn=false,DisplayOrder=40})
+local function box(kind,p,x,y,w,h,color,r)
+    local o=new(kind,p,{Position=UDim2.fromOffset(x,y),Size=UDim2.fromOffset(w,h),
+        BackgroundColor3=color,BorderSizePixel=0})
+    if r then new("UICorner",o,{CornerRadius=UDim.new(0,r)}) end
+    return o
+end
+local root=box("Frame",gui,0,0,610,464,dark,18)
+root.AnchorPoint=Vector2.new(.5,.5)
+root.Position=UDim2.fromScale(.5,.5)
+local scale=new("UIScale",root,{Scale=1})
+local function resize()
+    local s=gui.AbsoluteSize
+    scale.Scale=math.max(.1,math.min(1.25,(s.X-16)/610,(s.Y-16)/464))
+end
+gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(resize)
+resize()
+local function label(p,x,y,w,h,str,color,size)
+    local o=box("TextLabel",p,x,y,w,h,dark)
+    o.BackgroundTransparency=1
+    o.Text,o.TextColor3,o.TextSize,o.Font=str,color,size,Enum.Font.GothamBold
+    o.TextXAlignment=Enum.TextXAlignment.Left
+    return o
+end
+local function button(p,x,y,w,h,str,fn)
+    local b=box("TextButton",p,x,y,w,h,card,9)
+    b.Text,b.TextSize,b.Font,b.TextColor3=str,14,Enum.Font.GothamBold,white
+    b.Activated:Connect(fn)
+    return b
+end
+local Players=game:GetService("Players")
+local me=Players.LocalPlayer
+local event=game:GetService("ReplicatedStorage"):WaitForChild("OrbitStudio2")
+local Tween=game:GetService("TweenService")
+local function animate(o,props,duration)
+    local t=Tween:Create(o,TweenInfo.new(duration or .2,Enum.EasingStyle.Quart,Enum.EasingDirection.Out),props)
+    t:Play()
+end
+local lavender=C(170,151,255)
+local gradient=new("UIGradient",root,{Rotation=35,Color=ColorSequence.new(C(255,255,255),C(159,180,221))})
+new("UIStroke",root,{Color=C(76,80,113),Thickness=1})
+local logo=box("Frame",root,18,16,34,34,lavender,12)
+local ring=new("UIStroke",logo,{Thickness=2,Color=lavender,Transparency=.45})
+local dot=label(logo,0,0,34,34,"O",dark,23)
+dot.TextXAlignment=Enum.TextXAlignment.Center
+Tween:Create(ring,TweenInfo.new(1.3,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),{Thickness=6,Transparency=.93}):Play()
+label(root,65,11,190,26,"ORBIT   /   02",white,18)
+label(root,66,35,210,16,"STUDIO     •     ОБЩАЯ ИГРА",mint,10)
+local status=label(root,20,419,570,32,"",gray,13)
+local function note(msg)
+    status.Text=msg status.TextTransparency=.7 animate(status,{TextTransparency=0})
+end
+local panels,tabs,controls={},{},{}
+local chosen,watch,outline=nil,false,false
+local data={}
+local marker=new("Highlight",workspace,{Enabled=false,FillColor=lavender,OutlineColor=mint,
+    FillTransparency=.7,DepthMode=Enum.HighlightDepthMode.Occluded})
+local previous
+local function camera()
+    local cam=workspace.CurrentCamera
+    if not cam then return end
+    local ch=chosen and chosen.Character
+    local h=ch and ch:FindFirstChildOfClass("Humanoid")
+    marker.Adornee=ch marker.Enabled=outline and ch~=nil
+    if h and watch then
+        previous=previous or cam.CameraSubject
+        cam.CameraSubject=h
+    elseif previous then
+        local own=me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+        local back=previous.Parent and previous or own
+        if back then cam.CameraSubject=back previous=nil end
+    end
+end
+local function refresh()
+    for k,item in pairs(controls) do
+        local on=data[k] or (k=="watch" and watch) or (k=="outline" and outline)
+        animate(item.b,{BackgroundColor3=on and C(31,71,75) or card})
+        animate(item.track,{BackgroundColor3=on and mint or C(65,75,102)})
+        animate(item.knob,{Position=UDim2.fromOffset(on and 20 or 3,3),BackgroundColor3=on and dark or white})
+    end
+    camera()
+end
+local line=box("Frame",root,18,105,182,3,mint,2)
+local function selectTab(n)
+    for i,p in ipairs(panels) do
+        p.Visible=i==n
+        animate(tabs[i],{TextColor3=i==n and mint or gray})
+    end
+    local p=panels[n]
+    p.Position=UDim2.fromOffset(18,130)
+    animate(p,{Position=UDim2.fromOffset(18,120)},.27)
+    animate(line,{Position=UDim2.fromOffset(18+(n-1)*196,105)})
+    note(({"Полёт и проход сквозь стены    /    WASD   •   E вверх   •   Q вниз",
+        "Муляжи видны всем участникам и не наносят урон.",
+        "Выбери игрока в списке. Подсветка учитывает стены."})[n])
+end
+for i,name in ipairs({"Движение","Образ","Игроки"}) do
+    local b=button(root,18+(i-1)*196,65,182,38,name,function() selectTab(i) end)
+    b.BackgroundTransparency=1
+    tabs[i]=b
+    local p=box("Frame",root,18,120,574,294,dark)
+    p.BackgroundTransparency=1 panels[i]=p
+end
+local function control(page,x,y,k,name,desc,fn)
+    local b=button(panels[page],x,y,280,88,"",fn or function() event:FireServer(k) end)
+    b.AutoButtonColor=false
+    label(b,16,12,212,28,name,white,16)
+    label(b,16,44,251,26,desc,gray,12)
+    local track=box("Frame",b,226,18,39,22,C(65,75,102),11)
+    local knob=box("Frame",track,3,3,16,16,white,8)
+    local stroke=new("UIStroke",b,{Color=lavender,Transparency=1})
+    b.MouseEnter:Connect(function() animate(stroke,{Transparency=.28}) end)
+    b.MouseLeave:Connect(function() animate(stroke,{Transparency=1}) end)
+    controls[k]={b=b,track=track,knob=knob}
+end
+for i,row in ipairs({
+    {"fly","Полёт","Управление по направлению камеры"},
+    {"ghost","Сквозь стены","Включает зависание в воздухе"},
+    {"speed","Скорость","Бег 32   /   Полёт 48"},
+    {"high","Высокий прыжок","Больше высота отрыва"},
+    {"double","Двойной прыжок","Нажми пробел ещё раз в воздухе"},
+    {"hide","Невидимость","Скрыть детали своего аватара"},
+    {"gun","Муляж пистолета","Золотистый корпус"},
+    {"knife","Муляж ножа","Ледяное лезвие"},
+    {"hat","Шляпа XXL","Яркая шляпа с широкими полями"},
+    {"spark","Искры","Зелёные искры вокруг головы"}
+}) do
+    local j=(i-1)%6
+    control(i&lt;=6 and 1 or 2,j%2*294,math.floor(j/2)*100,row[1],row[2],row[3])
+end
+label(panels[2],10,221,550,35,"Муляжи можно переключать. Сброс снимает все эффекты.",gray,14)
+local list=box("ScrollingFrame",panels[3],0,0,280,288,card,12)
+list.ScrollBarThickness=4
+local function roster(excluded)
+    list:ClearAllChildren()
+    local n=0
+    local people=Players:GetPlayers()
+    table.sort(people,function(a,b) return a.Name&lt;b.Name end)
+    for _,p in ipairs(people) do
+        if p~=me and p~=excluded then
+            local b=button(list,8,8+46*n,259,40,"@"..p.Name,function()
+                chosen=p watch=false roster() refresh() note("Выбран @"..p.Name)
+            end)
+            b.BackgroundColor3=p==chosen and C(33,93,89) or dark
+            n=n+1
+        end
+    end
+    if n==0 then label(list,16,18,244,36,"Ждём других игроков…",gray,14) end
+    list.CanvasSize=UDim2.fromOffset(0,16+46*n)
+end
+local function needsPlayer()
+    if chosen then return true end
+    note("Сначала выбери игрока слева.")
+end
+control(3,294,0,"watch","Наблюдать","Переключить камеру",function()
+    if needsPlayer() then watch=not watch refresh() end
+end)
+control(3,294,100,"outline","Контур","Выделить выбранного игрока",function()
+    if needsPlayer() then outline=not outline refresh() end
+end)
+local visit=button(panels[3],294,200,280,88,"Перейти к игроку   →",function()
+    if needsPlayer() then watch=false refresh() event:FireServer("visit",chosen) end
+end)
+visit.BackgroundColor3=lavender visit.TextColor3=dark
+button(root,382,16,115,35,"Сброс",function()
+    watch=false outline=false chosen=nil roster() refresh()
+    event:FireServer("reset") note("Сброс настроек персонажа")
+end)
+local launch,opened
+local function toggle()
+    opened=not opened
+    launch.Visible=not opened
+    root.Visible=true
+    animate(root,{Position=UDim2.fromScale(.5,opened and .5 or -.65)},.32)
+    if not opened then task.delay(.33,function() if not opened then root.Visible=false end end) end
+end
+button(root,508,16,84,35,"Скрыть",toggle)
+launch=button(gui,12,12,118,36,"ORBIT  /  02",toggle)
+root.Position=UDim2.fromScale(.5,-.65)
+local hooks={}
+local function on(signal,fn) table.insert(hooks,signal:Connect(fn)) end
+on(Players.PlayerAdded,function() roster() end)
+on(Players.PlayerRemoving,function(p)
+    if p==chosen then chosen=nil watch=false outline=false refresh() end
+    roster(p)
+end)
+on(event.OnClientEvent,function(msg)
+    if type(msg)=="string" then note(msg) else data=msg refresh() end
+end)
+on(User.InputBegan,function(input,used)
+    if used or User:GetFocusedTextBox() then return end
+    if input.KeyCode==Enum.KeyCode.RightShift then toggle() end
+    if input.KeyCode==Enum.KeyCode.Space and data.double then event:FireServer("leap") end
+end)
+local elapsed=0
+on(Run.Heartbeat,function(dt)
+    elapsed=elapsed+dt
+    if elapsed&lt;.055 then return end
+    elapsed=0
+    if chosen then camera() end
+    if not (data.fly or data.ghost) then return end
+    local h=me.Character and me.Character:FindFirstChildOfClass("Humanoid")
+    if not h then return end
+    local function key(k) return User:IsKeyDown(k) and 1 or 0 end
+    local d=h.MoveDirection+V(0,key(Enum.KeyCode.E)-key(Enum.KeyCode.Q),0)
+    if User:GetFocusedTextBox() then d=V(0,0,0) end
+    event:FireServer("move",d.Magnitude&gt;1 and d.Unit or d)
+end)
+gui.Destroying:Connect(function()
+    for _,c in ipairs(hooks) do c:Disconnect() end
+    watch=false camera() marker:Destroy()
+end)
+roster() selectTab(1) refresh() toggle()
+</ProtectedString></Properties></Item></Item></roblox>
